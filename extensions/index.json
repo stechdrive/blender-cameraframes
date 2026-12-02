@@ -5,7 +5,7 @@
     {
       "schema_version": "1.0.0",
       "id": "camera_frames",
-      "version": "0.1.18",
+      "version": "0.1.19",
       "name": "Camera Frames",
       "tagline": "Preserve composition and export layered shooting guides",
       "maintainer": "Camera Frames contributors",
@@ -21,9 +21,9 @@
       "permissions": {
         "files": "Export guide PSD files and save camera presets in the user directory"
       },
-      "archive_url": "https://github.com/stechdrive/blender-cameraframes/releases/download/v0.1.18/camera_frames-0.1.18.zip",
-      "archive_size": 2268939,
-      "archive_hash": "sha256:023eab816ca43cc9fdc0b93d67dd4e1de847eddd157d1d7e9c91a9769e4cbe15"
+      "archive_url": "https://github.com/stechdrive/blender-cameraframes/releases/download/v0.1.19/camera_frames-0.1.19.zip",
+      "archive_size": 2272503,
+      "archive_hash": "sha256:6908a1f36efb797d3aa9f33e0429a1226f4b7ff44cbe02903d19b080d9df3a69"
     }
   ]
 }
