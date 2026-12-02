@@ -17,6 +17,7 @@ class EditSession:
     """Own one preview's target and cleanup, without a timer or saved RNA state."""
     def __init__(self, context, *, paper=False):
         self.scene, self.obj = context.scene, camera.active(context.scene)
+        geometry.check_frame_count(self.obj.cf_camera.frames)
         if any(edit.obj == self.obj for edit in _edits):
             raise ValueError('Another edit is in progress for this camera')
         self.data = self.obj.data
@@ -27,7 +28,7 @@ class EditSession:
         self.state = camera.snapshot(self.scene, self.obj) if paper else {'settings': camera.dump(self.obj.cf_camera)}
         self.frame_refs = tuple(self.obj.cf_camera.frames)
         self.views = overlay.capture_views(self.scene, self.obj) if paper else []
-        self.last_render = None
+        self.last_render = {k: self.state['render'][k] for k in camera.PAPER_RENDER} if paper else {}
         _edits.add(self)
 
     def target_exists(self):
@@ -82,7 +83,7 @@ class EditSession:
         """Restore only fields this operation changes, without rebuilding FRAME collections."""
         s, saved = self.obj.cf_camera, self.state['settings']
         fields = ('x', 'y') if self.paper else FRAME_EDIT_FIELDS
-        current_frames = set(s.frames)
+        current_frames = set(s.frames[:geometry.MAX_FRAMES])
         for frame, values in zip(self.frame_refs, saved['frames']):
             if frame not in current_frames:
                 continue
@@ -106,6 +107,9 @@ class EditSession:
         if not self.current():
             self.cancel()
             raise ValueError('Paper resize canceled because the editing target changed')
+        if any(getattr(self.scene.render, key) != value for key, value in self.last_render.items()):
+            self.cancel()
+            raise ValueError('Paper resize canceled because the output settings changed')
         views = self.live_views()
         self.restore_local()
         camera.apply(self.scene, self.obj)
@@ -116,7 +120,7 @@ class EditSession:
             self.obj.cf_camera.aspect_lock = lock
             overlay.preserve_views(self.scene, self.obj, views, margins)
         finally:
-            self.last_render = {key: getattr(self.scene.render, key) for key in camera.RENDER}
+            self.last_render = {key: getattr(self.scene.render, key) for key in camera.PAPER_RENDER}
 
     def cancel(self):
         if self.closed:
@@ -125,13 +129,13 @@ class EditSession:
             if self.dirty and self.target_exists():
                 # Restore shared output only while it still belongs to this
                 # camera and still contains the last values written by us.
-                restore_render = (self.paper and self.scene.camera == self.obj and
-                    self.last_render == {key: getattr(self.scene.render, key) for key in camera.RENDER})
+                restore_render = self.paper and self.scene.camera == self.obj
                 views = self.live_views() if restore_render else []
                 self.restore_local()
                 if restore_render:
-                    for key, value in self.state['render'].items():
-                        setattr(self.scene.render, key, value)
+                    for key, value in self.last_render.items():
+                        if getattr(self.scene.render, key) == value:
+                            setattr(self.scene.render, key, self.state['render'][key])
                     overlay.restore_views(views)
         finally:
             self.finish()
@@ -396,6 +400,7 @@ class CF_OT_frame(CameraOperator, bpy.types.Operator):
         ('ADD', 'Add', 'Add a shooting FRAME'),
         ('DUPLICATE', 'Duplicate', 'Duplicate the selected FRAMEs'),
         ('REMOVE', 'Remove', 'Remove the selected FRAMEs'),
+        ('REMOVE_LAST', 'Remove Last FRAME', 'Remove the last FRAME from an over-limit camera'),
         ('UP', 'Move Up', 'Move selected FRAMEs up in the list. The path follows list order'),
         ('DOWN', 'Move Down', 'Move selected FRAMEs down in the list. The path follows list order'),
         ('SELECT_ALL', 'Select All', 'Select all visible FRAMEs'),
@@ -407,12 +412,24 @@ class CF_OT_frame(CameraOperator, bpy.types.Operator):
 
     def execute(self, context):
         s = camera.active(context.scene).cf_camera
+        if self.action == 'REMOVE_LAST':
+            if len(s.frames) <= geometry.MAX_FRAMES:
+                return {'CANCELLED'}
+            s.frames.remove(len(s.frames) - 1)
+            if s.get('frame_index', 0) >= len(s.frames):
+                s['frame_index'] = frames.active_index(s)
+            if context.area:
+                context.area.tag_redraw()
+            return {'FINISHED'}
+        if len(s.frames) > geometry.MAX_FRAMES:
+            self.report({'WARNING'}, rpt('This camera exceeds the limit of 128 FRAMEs'))
+            return {'CANCELLED'}
         indices = selected_indices(s)
         if self.action in {'DUPLICATE', 'REMOVE', 'UP', 'DOWN'} and not indices:
             return {'CANCELLED'}
         if self.action in {'ADD', 'DUPLICATE'}:
             count = len(indices) if self.action == 'DUPLICATE' and indices else 1
-            if len(s.frames) + count > 128:
+            if len(s.frames) + count > geometry.MAX_FRAMES:
                 self.report({'WARNING'}, rpt('You can create up to 128 FRAMEs'))
                 return {'CANCELLED'}
             properties.initialize_frame_colors(s)
@@ -473,12 +490,17 @@ class CF_OT_export(CameraOperator, bpy.types.Operator, ExportHelper):
     filter_glob: StringProperty(default='*.psd', options={'HIDDEN'})
 
     def invoke(self, context, event):
-        self.filepath = bpy.path.clean_name(camera.active(context.scene).name) + '_guides.psd'
+        obj = camera.active(context.scene)
+        self._target = camera.dialog_target(context.scene, obj)
+        self.filepath = bpy.path.clean_name(obj.name) + '_guides.psd'
         return super().invoke(context, event)
 
     def execute(self, context):
-        from .psd import write_psd
+        from .psd import check_dimensions, write_psd
         obj = camera.active(context.scene)
+        if obj is None or (hasattr(self, '_target') and camera.dialog_target(context.scene, obj) != self._target):
+            self.report({'WARNING'}, rpt('PSD export canceled because the camera changed'))
+            return {'CANCELLED'}
         s = obj.cf_camera
         if obj.data.type not in {'PERSP', 'ORTHO'}:
             self.report({'ERROR'}, rpt('Use a perspective or orthographic camera'))
@@ -494,10 +516,13 @@ class CF_OT_export(CameraOperator, bpy.types.Operator, ExportHelper):
             return {'CANCELLED'}
         width, height = camera.output_size(context.scene, obj)
         sx, sy = width / s.width, height / s.height
-        axis, horizon, omitted = camera.export_auxiliary(context.scene, obj)
+        omitted = []
         wm = context.window_manager
         wm.progress_begin(0, 100)
         try:
+            check_dimensions(width, height)
+            geometry.check_frame_count(s.frames)
+            axis, horizon, omitted = camera.export_auxiliary(context.scene, obj)
             layers = [(name, color, weight * min(sx, sy),
                        [[(x * sx, y * sy) for x, y in path] for path in paths], outside)
                       for name, color, weight, paths, outside in geometry.guide_layers(s, axis=axis, horizon=horizon)]

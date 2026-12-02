@@ -5,10 +5,14 @@ from . import geometry
 
 
 def selected_indices(settings):
+    if len(settings.frames) > geometry.MAX_FRAMES:
+        return []
     return [i for i, frame in enumerate(settings.frames) if frame.selected and frame.visible]
 
 
 def active_index(settings):
+    if len(settings.frames) > geometry.MAX_FRAMES:
+        return -1
     index = settings.get('frame_index', 0)
     if 0 <= index < len(settings.frames):
         frame = settings.frames[index]
@@ -23,6 +27,8 @@ def active(settings):
 
 
 def select(settings, indices, *, active=None):
+    if len(settings.frames) > geometry.MAX_FRAMES:
+        return
     wanted = {i for i in indices if 0 <= i < len(settings.frames) and settings.frames[i].visible}
     for i, frame in enumerate(settings.frames):
         frame['selected'] = i in wanted
@@ -42,8 +48,10 @@ def get_selected(frame):
 
 
 def set_selected(frame, value):
-    frame['selected'] = bool(value and frame.visible)
     settings = frame.id_data.cf_camera
+    if len(settings.frames) > geometry.MAX_FRAMES:
+        return
+    frame['selected'] = bool(value and frame.visible)
     if frame['selected']:
         settings['frame_index'] = next((i for i, f in enumerate(settings.frames) if f == frame), -1)
     else:

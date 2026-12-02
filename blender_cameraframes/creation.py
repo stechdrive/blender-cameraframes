@@ -8,6 +8,8 @@ from . import camera, frames, presets
 
 
 def from_camera(obj):
+    if obj is None:
+        raise ValueError('Select one FRAME to save in the preset')
     s = obj.cf_camera
     f = frames.active(s)
     if len(frames.selected_indices(s)) != 1 or f is None:
@@ -103,7 +105,8 @@ def create(context, values, *, name='Camera'):
 
 
 def use_preset(self, _context):
-    CF_OT_create_camera.set_values(self, presets.get(self.preset))
+    if self.preset:
+        CF_OT_create_camera.set_values(self, presets.get(self.preset))
 
 
 class CF_OT_create_camera(bpy.types.Operator):
@@ -136,6 +139,8 @@ class CF_OT_create_camera(bpy.types.Operator):
 
     def values(self):
         v = {key: getattr(self, key) for key in presets.LIMITS}
+        if self.ratio_x <= 0 or self.ratio_y <= 0:
+            raise ValueError('Preset values are out of range')
         expected = self.frame_width * self.ratio_y / self.ratio_x
         if not math.isclose(expected, self.frame_height, rel_tol=1e-7, abs_tol=1e-6):
             w, h = self.frame_width, self.frame_height
@@ -145,6 +150,7 @@ class CF_OT_create_camera(bpy.types.Operator):
         return presets.validate(v)
 
     def invoke(self, context, event):
+        presets.refresh()
         self.preset = presets._state['last']
         self.set_values(presets._state['values'])
         return context.window_manager.invoke_props_dialog(self, width=380)
@@ -194,6 +200,14 @@ class CF_OT_save_camera_preset(bpy.types.Operator):
         return bool(obj and len(frames.selected_indices(obj.cf_camera)) == 1)
 
     def invoke(self, context, event):
+        obj = camera.active(context.scene)
+        try:
+            self._values = from_camera(obj)
+        except ValueError as error:
+            self.report({'WARNING'}, rpt(str(error)))
+            return {'CANCELLED'}
+        self._target = camera.dialog_target(context.scene, obj)
+        self._frame = frames.active(obj.cf_camera).as_pointer()
         self.name = data_name('Paper Preset')
         return context.window_manager.invoke_props_dialog(self, width=360)
 
@@ -202,11 +216,26 @@ class CF_OT_save_camera_preset(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            presets.save(self.name, from_camera(camera.active(context.scene)))
+            obj = camera.active(context.scene)
+            if hasattr(self, '_target'):
+                frame = frames.active(obj.cf_camera) if obj else None
+                if (camera.dialog_target(context.scene, obj) != self._target or not frame
+                        or frame.as_pointer() != self._frame):
+                    self.report({'WARNING'}, rpt('Preset save canceled because the camera or selected FRAME changed'))
+                    return {'CANCELLED'}
+            values = from_camera(obj)
+            if hasattr(self, '_values') and values != self._values:
+                self.report({'WARNING'}, rpt('Preset save canceled because the camera or selected FRAME changed'))
+                return {'CANCELLED'}
+            presets.save(self.name, values)
         except (ValueError, OSError) as error:
             self.report({'ERROR'}, rpt(str(error) if isinstance(error, ValueError) else 'Could not save the preset'))
             return {'CANCELLED'}
         return {'FINISHED'}
+
+
+def remember_remove_selection(self, _context):
+    self.preset_id = self.preset
 
 
 class CF_OT_remove_camera_preset(bpy.types.Operator):
@@ -214,13 +243,18 @@ class CF_OT_remove_camera_preset(bpy.types.Operator):
     bl_idname = 'cf.remove_camera_preset'
     bl_label = 'Remove User Preset'
     bl_description = 'Remove the selected user preset. Existing cameras are kept'
-    preset: EnumProperty(name='Preset', items=presets.user_items, translation_context=PRESET_CONTEXT)
+    preset: EnumProperty(name='Preset', items=presets.user_items, update=remember_remove_selection,
+                         translation_context=PRESET_CONTEXT)
+    preset_id: StringProperty(options={'HIDDEN', 'SKIP_SAVE'})
 
     @classmethod
     def poll(cls, context):
         return bool(presets._user_items)
 
     def invoke(self, context, event):
+        presets.refresh()
+        if not presets._user_items:
+            return {'CANCELLED'}
         self.preset = presets._user_items[0][0]
         return context.window_manager.invoke_props_dialog(self, width=360)
 
@@ -229,9 +263,9 @@ class CF_OT_remove_camera_preset(bpy.types.Operator):
 
     def execute(self, context):
         try:
-            presets.remove(self.preset)
-        except (ValueError, OSError):
-            self.report({'ERROR'}, rpt('Could not remove the preset'))
+            presets.remove(self.preset_id or self.preset)
+        except (ValueError, OSError) as error:
+            self.report({'ERROR'}, rpt(str(error) if isinstance(error, ValueError) else 'Could not remove the preset'))
             return {'CANCELLED'}
         return {'FINISHED'}
 
@@ -240,6 +274,7 @@ class CF_MT_camera_presets(bpy.types.Menu):
     bl_translation_context = CONTEXT
     bl_label = 'Camera Presets'
     def draw(self, context):
+        presets.refresh()
         self.layout.operator('cf.save_camera_preset', icon='PRESET_NEW')
         self.layout.operator('cf.remove_camera_preset', icon='REMOVE')
 

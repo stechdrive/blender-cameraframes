@@ -1,6 +1,6 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 from collections import OrderedDict
-from math import sqrt
+from math import isfinite, sqrt
 import bpy
 import blf
 from bpy.app.handlers import persistent
@@ -25,7 +25,8 @@ _editing_areas = set()
 
 def guides_visible(context, obj):
     space = context.space_data
-    return bool(obj and obj.cf_camera.show_guides and space and space.type == 'VIEW_3D'
+    return bool(obj and obj.cf_camera.show_guides and len(obj.cf_camera.frames) <= geometry.MAX_FRAMES
+                and space and space.type == 'VIEW_3D'
                 and space.overlay.show_overlays)
 
 
@@ -132,9 +133,10 @@ def fitted_rect(region, rv, metadata):
 def rect(scene, obj, region, rv3d):
     matrix = obj.matrix_world.normalized()
     points = [location_3d_to_region_2d(region, rv3d, matrix @ p) for p in obj.data.view_frame(scene=scene)]
-    if any(p is None for p in points):
+    if any(p is None or not isfinite(p.x) or not isfinite(p.y) for p in points):
         return None
-    return min(p.x for p in points), min(p.y for p in points), max(p.x for p in points), max(p.y for p in points)
+    box = min(p.x for p in points), min(p.y for p in points), max(p.x for p in points), max(p.y for p in points)
+    return box if box[2] > box[0] and box[3] > box[1] else None
 
 
 def view_camera(space, scene):
@@ -348,7 +350,10 @@ def make_path_batch(s):
 
 def make_auxiliary_batches(scene, obj):
     s = obj.cf_camera
-    axis, horizon = camera.auxiliary(scene, obj, include_axis=s.show_axis, include_horizon=s.show_horizon)
+    try:
+        axis, horizon = camera.auxiliary(scene, obj, include_axis=s.show_axis, include_horizon=s.show_horizon)
+    except ValueError:
+        return []
     batches = []
     if axis is not None and 0 <= axis[0] <= s.width and 0 <= axis[1] <= s.height:
         batches.append((line_batch(geometry.axis_strokes(axis)), geometry.AXIS_COLOR, None))
@@ -360,6 +365,7 @@ def make_auxiliary_batches(scene, obj):
 def batches_for(scene, obj):
     """Only geometry inputs invalidate GPU buffers; view transforms never do."""
     s = obj.cf_camera
+    geometry.check_frame_count(s.frames)
     frames = tuple(frame_key(f) for f in s.frames)
     key = (s.ratio_x, s.ratio_y, s.frame_index, s.show_path, s.path_type, frames)
     batches, labels, markers = cached(_frame_cache, key, make_frame_batches, s)

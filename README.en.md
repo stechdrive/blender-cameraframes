@@ -161,6 +161,8 @@ Requires **Blender 5.2 or later**. These steps follow Blender 5.3 on Windows. Ed
 
 If you already installed a ZIP, see [Switch from a ZIP installation to updates in Blender](#switch-from-zip).
 
+When Blender syncs the update repository, the host sees the connection's IP address and receives the OS, CPU architecture, Blender version, and Python version from Blender. Scenes, presets, and exported PSDs stay on your device. You can install the release ZIP from disk to use Camera Frames without registering the update repository.
+
 Start by opening **Edit → Preferences…** in Blender.
 
 ![Preferences in Blender's Edit menu](https://raw.githubusercontent.com/stechdrive/blender-cameraframes/main/docs/images/install-preferences.png)

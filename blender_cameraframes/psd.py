@@ -12,6 +12,7 @@ import shutil
 import struct
 import tempfile
 import zlib
+from contextlib import ExitStack
 from pathlib import Path
 import numpy as np
 from .geometry import clip_segment, outward_edges, outset_corners
@@ -153,13 +154,65 @@ def layer_record(name, box, lengths, opacity=255):
     return record + b'8BIMnorm' + bytes((opacity, 0, 8, 0)) + pack('I', len(extra)) + extra
 
 
+def check_dimensions(width, height):
+    if not (4 <= width <= 30000 and 4 <= height <= 30000 and width * height <= MAX_PIXELS):
+        raise ValueError('PSD dimensions must be 4 to 30000 pixels per side, up to 64 million pixels total')
+
+
+def layer_pixels(width, height, layer):
+    """Upper bound on the clipped bitmap, before allocating or writing one."""
+    _, _, weight, strokes = layer[:4]
+    if weight is None:
+        return width * height
+    if len(layer) > 4 and layer[4]:
+        strokes = (outset_corners(strokes[0][:4], weight + 1),)
+        margin = 0
+    else:
+        margin = weight / 2 + 1
+    left, right, top, bottom = width, 0, height, 0
+    for stroke in strokes:
+        for x, y in stroke:
+            left, right = min(left, x), max(right, x)
+            top, bottom = min(top, y), max(bottom, y)
+    w = min(width, math.ceil(right + margin)) - max(0, math.floor(left - margin))
+    h = min(height, math.ceil(bottom + margin)) - max(0, math.floor(top - margin))
+    return max(1, max(0, w) * max(0, h))
+
+
+def check_disk_space(path, folder, width, height, layers):
+    # Allow for the alpha deflate stream, three constant-colour streams, merged
+    # PackBits rows and metadata. The existing destination stays in place.
+    channels = 0
+    for layer in layers:
+        pixels = layer_pixels(width, height, layer)
+        channels += pixels + (pixels + 63) // 64 + 1024
+    merged = 4 * height * (width + (width + 127) // 128 + 2)
+    scratch = channels + merged
+    output = scratch + 8 * height + sum(512 + len(layer[0]) * 5 for layer in layers)
+    shared = os.stat(path.parent).st_dev == os.stat(folder).st_dev
+    if (shutil.disk_usage(folder).free < scratch + (output if shared else 0)
+            or shutil.disk_usage(path.parent).free < output):
+        raise ValueError('Insufficient free space for the PSD and its temporary files')
+
+
+def read_alpha(stream, decoder, count):
+    """Inflate exactly the next strip from the layer's existing PSD alpha channel."""
+    result = bytearray()
+    while len(result) < count:
+        block = decoder.unconsumed_tail or stream.read(32768)
+        decoded = decoder.decompress(block, count - len(result))
+        if not block and not decoded:
+            raise OSError('Could not read the temporary PSD layer')
+        result.extend(decoded)
+    return result
+
+
 def write_psd(path, width, height, ppi, layers, progress=None, *, mask_layer=None):
     """Atomically replace destination only after a complete file was written.
 
     `layers` are ordered bottom-to-top. Dimensions are the actual output pixels.
     """
-    if not (4 <= width <= 30000 and 4 <= height <= 30000 and width * height <= MAX_PIXELS):
-        raise ValueError('PSD dimensions must be 4 to 30000 pixels per side, up to 64 million pixels total')
+    check_dimensions(width, height)
     if not math.isfinite(ppi) or not 1 <= ppi <= 10000:
         raise ValueError('PPI must be between 1 and 10000')
     layers = list(layers)
@@ -173,6 +226,7 @@ def write_psd(path, width, height, ppi, layers, progress=None, *, mask_layer=Non
     output_tmp = None
     try:
         with tempfile.TemporaryDirectory(prefix='camera-frames-') as folder:
+            check_disk_space(path, folder, width, height, layers)
             records, images, channels = [], [], []
             for i, layer in enumerate(layers):
                 name, color, line_width, strokes = layer[:4]
@@ -186,35 +240,37 @@ def write_psd(path, width, height, ppi, layers, progress=None, *, mask_layer=Non
                 else:
                     box, alpha = rasterize(width, height, strokes, line_width)
                 rgb = tuple(round(max(0, min(1, c)) * 255) for c in color)
-                alpha_path = Path(folder) / f'{i}.alpha'
-                alpha.tofile(alpha_path)
                 channel_path = Path(folder) / f'{i}.channels'
                 with channel_path.open('wb') as out:
                     lengths = [zip_channel(out, constant_chunks(c, alpha.size)) for c in rgb]
+                    alpha_offset = out.tell() + 2  # Skip the PSD compression method.
                     lengths.append(zip_channel(out, (alpha[y:y + STRIP].tobytes() for y in range(0, alpha.shape[0], STRIP))))
                 records.append(layer_record(name, box, lengths, opacity))
                 channels.append(channel_path)
-                images.append((box, rgb, alpha_path, opacity))
+                images.append((box, rgb, alpha_offset, opacity))
                 del alpha
                 if progress:
                     progress(0.6 * (i + 1) / len(layers))
 
             merged_paths = [Path(folder) / f'merged-{c}' for c in range(4)]
             counts = [bytearray() for _ in range(4)]
-            from contextlib import ExitStack
             with ExitStack() as stack:
                 merged = [stack.enter_context(p.open('wb')) for p in merged_paths]
-                alpha_files = [stack.enter_context(p.open('rb')) for _, _, p, _ in images]
+                sources = []
+                for channel, (_, _, offset, _) in zip(channels, images):
+                    source = stack.enter_context(channel.open('rb'))
+                    source.seek(offset)
+                    sources.append((source, zlib.decompressobj()))
                 for y in range(0, height, STRIP):
                     rows = min(STRIP, height - y)
                     comp = np.zeros((rows, width, 4), dtype=np.float32)
-                    for (box, rgb, _, opacity), source in zip(images, alpha_files):
+                    for (box, rgb, _, opacity), (source, decoder) in zip(images, sources):
                         left, top, right, bottom = box
                         start, end = max(y, top), min(y + rows, bottom)
                         if start >= end:
                             continue
-                        source.seek((start - top) * (right - left))
-                        aa = np.frombuffer(source.read((end - start) * (right - left)), dtype=np.uint8).reshape(end - start, right - left).astype(np.float32) / 255
+                        strip = read_alpha(source, decoder, (end - start) * (right - left))
+                        aa = np.frombuffer(strip, dtype=np.uint8).reshape(end - start, right - left).astype(np.float32) / 255
                         if opacity != 255:
                             aa *= opacity / 255
                         dest = comp[start - y:end - y, left:right]
@@ -236,6 +292,8 @@ def write_psd(path, width, height, ppi, layers, progress=None, *, mask_layer=Non
 
             layer_size = 2 + sum(map(len, records)) + sum(p.stat().st_size for p in channels)
             layer_pad = layer_size % 2
+            if layer_size + layer_pad + 8 > 0xffffffff:
+                raise ValueError('The layer data exceeds the PSD format limit')
             resolution = pack('IHHIHH', round(ppi * 65536), 1, 1, round(ppi * 65536), 1, 1)
             resources = b'8BIM' + pack('H', 1005) + b'\0\0' + pack('I', len(resolution)) + resolution
             fd, output_tmp = tempfile.mkstemp(prefix='.' + path.name + '-', suffix='.tmp', dir=path.parent)

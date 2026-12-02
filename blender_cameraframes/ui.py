@@ -24,6 +24,11 @@ def lens_row(layout, settings, axis, label):
 def draw_lens_values(layout, scene, obj):
     if obj.data.type != 'PERSP' or not camera.synced(scene, obj):
         return
+    try:
+        bounds = camera.bounds(scene, obj)
+    except ValueError as error:
+        layout.label(text=str(error), icon='INFO', text_ctxt=CONTEXT)
+        return
     s = obj.cf_camera
     error = None
     header = layout.split(factor=0.62 if iface('Horizontal') == 'Horizontal' else 0.78, align=True)
@@ -45,7 +50,7 @@ def draw_lens_values(layout, scene, obj):
             focal.label(text='— mm', text_ctxt=CONTEXT)
             angle.label(text='—°', text_ctxt=CONTEXT)
     focal, angle = lens_row(layout, s, 'output_lens_axis', 'Output')
-    mm, degrees = geometry.output_lens(camera.bounds(scene, obj), s.output_lens_axis, s.lens_reference)
+    mm, degrees = geometry.output_lens(bounds, s.output_lens_axis, s.lens_reference)
     number = f'{mm:.2f}' if mm < 1e6 else f'{mm:.4g}'
     focal.alignment = angle.alignment = 'RIGHT'
     focal.label(text=f'{number} mm', translate=False)
@@ -171,7 +176,11 @@ class CF_PT_lens_details(bpy.types.Panel):
         layout.label(text='FOV is measured with the optical axis centered', text_ctxt=CONTEXT)
         if not camera.synced(context.scene, obj):
             return
-        axis, _ = camera.auxiliary(context.scene, obj, include_horizon=False)
+        try:
+            axis, _ = camera.auxiliary(context.scene, obj, include_horizon=False)
+        except ValueError as error:
+            layout.label(text=str(error), icon='INFO', text_ctxt=CONTEXT)
+            return
         layout.label(text='Optical axis: top left 0%, bottom right 100%', text_ctxt=CONTEXT)
         frame = frames.active(s)
         if frame is not None:
@@ -231,6 +240,10 @@ class CF_PT_frames(CameraPanel, bpy.types.Panel):
     def draw(self, context):
         obj = camera.active(context.scene)
         s, layout = obj.cf_camera, self.layout
+        if len(s.frames) > geometry.MAX_FRAMES:
+            layout.label(text='This camera exceeds the limit of 128 FRAMEs', icon='ERROR', text_ctxt=CONTEXT)
+            layout.operator('cf.frame', text='Remove Last FRAME', text_ctxt=CONTEXT).action = 'REMOVE_LAST'
+            return
         selected = frames.selected_indices(s)
         layout.template_list('CF_UL_frames', '', s, 'frames', s, 'frame_index', rows=3)
         row = layout.row(align=True)
@@ -273,7 +286,11 @@ class CF_PT_frames(CameraPanel, bpy.types.Panel):
             if obj.data.type == 'PERSP':
                 draw_lens_values(layout, context.scene, obj)
             elif obj.data.type == 'ORTHO':
-                l, r, b, t = camera.bounds(context.scene, obj)
+                try:
+                    l, r, b, t = camera.bounds(context.scene, obj)
+                except ValueError as error:
+                    layout.label(text=str(error), icon='INFO', text_ctxt=CONTEXT)
+                    return
                 f = frames.active(s)
                 layout.label(text=iface('Ortho Width: {width:.4g}', width=f.width / s.width * (r - l))
                              if f else iface('Ortho Width: —'), translate=False)

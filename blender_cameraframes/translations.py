@@ -6,6 +6,19 @@ CONTEXT = 'Camera Frames'
 PRESET_CONTEXT = 'Camera Frames Presets'
 
 JA = {
+    'Presets are in use by another Blender instance. Try again': '別のBlenderがプリセットを保存中です。もう一度お試しください',
+    'This camera exceeds the limit of 128 FRAMEs': 'このカメラの撮影FRAMEが上限の128枚を超えています',
+    'Remove Last FRAME': '末尾のFRAMEを削除',
+    'Remove the last FRAME from an over-limit camera': '上限を超えたカメラから末尾のFRAMEを1枚削除します',
+    'Camera projection has no usable width or height': 'カメラの投影範囲に有効な幅または高さがありません',
+    'Auxiliary guides omitted because the camera projection has no usable width or height': 'カメラの投影範囲を計算できないため補助ガイドを省略しました',
+    'Paper resize canceled because the output settings changed': '出力設定が変更されたため用紙サイズの変更を取り消しました',
+    'Preset save canceled because the camera or selected FRAME changed': 'カメラまたは選択FRAMEが変わったためプリセットの保存を取り消しました',
+    'PSD export canceled because the camera changed': '対象カメラが変わったためPSD出力を取り消しました',
+    'The selected preset no longer exists': '選択したプリセットは削除されています',
+    'Insufficient free space for the PSD and its temporary files': 'PSDと一時ファイルの保存に必要な空き容量がありません',
+    'Could not read the temporary PSD layer': 'PSDの一時レイヤーを読み込めませんでした',
+    'The layer data exceeds the PSD format limit': 'レイヤーデータがPSD形式の上限を超えています',
     'FRAME': '選択FRAME',
     'Output': '出力全体',
     'Add Selected': '選択カメラを登録',

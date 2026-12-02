@@ -4,10 +4,11 @@ import math
 import uuid
 import bpy
 from bpy.app.handlers import persistent
-from . import frames
+from . import frames, geometry
 
 PROJECTION = ('type', 'lens', 'sensor_fit', 'sensor_width', 'sensor_height', 'shift_x', 'shift_y', 'ortho_scale')
 RENDER = ('resolution_x', 'resolution_y', 'resolution_percentage', 'pixel_aspect_x', 'pixel_aspect_y')
+PAPER_RENDER = ('resolution_x', 'resolution_y', 'pixel_aspect_x', 'pixel_aspect_y')
 
 _selection_owner = object()
 _observed_windows = {}
@@ -164,6 +165,8 @@ def dump(group):
             continue
         value = getattr(group, name)
         if prop.type == 'COLLECTION':
+            if name == 'frames':
+                geometry.check_frame_count(value)
             out[name] = [dump(item) for item in value]
         elif prop.type != 'POINTER':
             out[name] = list(value) if getattr(prop, 'is_array', False) else value
@@ -194,6 +197,14 @@ def active(scene):
         if obj and obj.type == 'CAMERA' and scene.objects.get(obj.name) == obj:
             return obj
     return None
+
+
+def dialog_target(scene, obj):
+    """Compare live IDs at confirmation without retaining pointers to deleted data."""
+    if obj is None:
+        return None
+    return (scene.session_uid, obj.session_uid, obj.data.session_uid, obj.cf_camera.uid,
+            scene.camera.session_uid if scene.camera else None)
 
 
 def shared_between_scenes(obj):
@@ -237,6 +248,7 @@ def check_camera(obj):
 
 def check_resize(scene, obj):
     check_camera(obj)
+    geometry.check_frame_count(obj.cf_camera.frames)
     if obj.data.users > 1:
         raise ValueError('Camera data is shared. Remove and re-register this camera to make it independent')
     if obj.data.animation_data:
@@ -273,8 +285,16 @@ def projection(obj):
 def bounds(scene, obj):
     points = obj.data.view_frame(scene=scene)
     if obj.data.type == 'PERSP':
+        if any(p.z == 0 or not math.isfinite(p.z) for p in points):
+            raise ValueError('Camera projection has no usable width or height')
         points = [p / -p.z for p in points]
-    return min(p.x for p in points), max(p.x for p in points), min(p.y for p in points), max(p.y for p in points)
+    if not all(math.isfinite(p.x) and math.isfinite(p.y) for p in points):
+        raise ValueError('Camera projection has no usable width or height')
+    l, r = min(p.x for p in points), max(p.x for p in points)
+    b, t = min(p.y for p in points), max(p.y for p in points)
+    if r <= l or t <= b:
+        raise ValueError('Camera projection has no usable width or height')
+    return l, r, b, t
 
 
 def check_frame_focal(scene, obj):
@@ -421,6 +441,7 @@ def copy_actions(owner, created):
 
 def duplicate(scene, obj):
     check_camera(obj)
+    geometry.check_frame_count(obj.cf_camera.frames)
     previous_camera, previous_index = scene.camera, scene.cf_scene.active_index
     previous_render = {key: getattr(scene.render, key) for key in RENDER}
     copied = obj.copy()
@@ -468,6 +489,8 @@ def resize(scene, obj, width, height):
     l, r = l - left * dx, r + (width - s.width - left) * dx
     b, t = b - (height - s.height - top) * dy, t + top * dy
     span = r - l
+    if span <= 0 or t <= b:
+        raise ValueError('Camera projection has no usable width or height')
     values = {'sensor_fit': 'HORIZONTAL', 'shift_x': (l + r) / (2 * span), 'shift_y': (b + t) / (2 * span)}
     values['sensor_width' if data.type == 'PERSP' else 'ortho_scale'] = data.lens * span if data.type == 'PERSP' else span
     for key, value in values.items():
@@ -537,7 +560,10 @@ def export_auxiliary(scene, obj):
     s = obj.cf_camera
     if not (s.export_axis or s.export_horizon):
         return None, None, []
-    axis, horizon = auxiliary(scene, obj, include_axis=s.export_axis, include_horizon=s.export_horizon)
+    try:
+        axis, horizon = auxiliary(scene, obj, include_axis=s.export_axis, include_horizon=s.export_horizon)
+    except ValueError:
+        return None, None, ['Auxiliary guides omitted because the camera projection has no usable width or height']
     omitted = []
     if s.export_axis and not (0 <= axis[0] <= s.width and 0 <= axis[1] <= s.height):
         omitted.append('Optical axis omitted: outside the paper')

@@ -14,6 +14,7 @@ FULL_FRAME_DIAGONAL = hypot(36.0, 24.0)
 FRAME_COORD_LIMIT = 1000000.0
 FRAME_MIN_WIDTH = 1.0
 FRAME_MAX_WIDTH = 1000000.0
+MAX_FRAMES = 128
 FRAME_COLORS = (
     (0.95, 0.08, 0.08),  # Red, blue, green, yellow, purple, cyan.
     (0.10, 0.35, 1.00),
@@ -22,6 +23,11 @@ FRAME_COLORS = (
     (0.75, 0.12, 0.95),
     (0.02, 0.82, 0.90),
 )
+
+
+def check_frame_count(frames):
+    if len(frames) > MAX_FRAMES:
+        raise ValueError('This camera exceeds the limit of 128 FRAMEs')
 
 
 def axis_strokes(point):
@@ -217,6 +223,7 @@ MAX_MOTION_SAMPLES = 65536
 
 def motion_key(frames, ratio, curved=True):
     """Only effective geometry: names, colours, visibility and selection are absent."""
+    check_frame_count(frames)
     return (ratio, curved if len(frames) > 1 else False, tuple(
         (f.x, f.y, f.width, f.angle, handles(frames, i) if curved and len(frames) > 1 else ((0, 0), (0, 0)))
         for i, f in enumerate(frames)))
@@ -292,6 +299,7 @@ def trajectory(frames, ratio, curved=True, points='CENTER'):
 
 def guide_layers(settings, *, axis, horizon):
     """Bottom-to-top (name, colour, line width, polylines, outside FRAME) layers."""
+    check_frame_count(settings.frames)
     ratio = settings.ratio_x / settings.ratio_y
     result = []
     for f in settings.frames:

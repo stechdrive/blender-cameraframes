@@ -163,6 +163,8 @@ PSDのキャンバスはBlenderの出力サイズにそろい、出力プロパ�
 
 すでにZIPから導入している方は、[Blender内で更新できるように切り替える手順](#switch-from-zip)をご覧ください。
 
+Blenderの更新用リポジトリを同期すると、配信先には接続元IPアドレスと、Blenderが送るOS・CPUアーキテクチャ・Blender版・Python版が伝わります。シーン、プリセット、書き出したPSDは手元に保存されます。更新用リポジトリを登録せずに使う場合は、配布ZIPをディスクからインストールできます。
+
 まず、Blender上部の **「編集」→「プリファレンス…」** を開きます。
 
 ![編集メニューにあるプリファレンス](https://raw.githubusercontent.com/stechdrive/blender-cameraframes/main/docs/images/install-preferences.png)

@@ -1,11 +1,13 @@
 # SPDX-License-Identifier: GPL-3.0-or-later
 """Small, validated data presets in Blender's persistent user directory."""
-import copy
+from contextlib import contextmanager
+import errno
 import json
-import math
 import os
 from pathlib import Path
+import struct
 import tempfile
+import time
 import uuid
 import bpy
 from .translations import JA
@@ -24,6 +26,11 @@ _state = None
 _error = ''
 _items = []
 _user_items = []
+_enum_numbers = {}
+_enum_strings = {}
+MAX_FILE_BYTES = 512 * 1024
+RNA_RATIO_MIN = struct.unpack('=f', struct.pack('=f', .01))[0]
+LOAD_ERROR = 'Could not load presets. The saved file has been kept unchanged'
 
 
 def location():
@@ -42,7 +49,9 @@ def validate(values):
     result = {}
     for key, (low, high) in LIMITS.items():
         v = values[key]
-        if type(v) not in (int, float) or not math.isfinite(v) or not low <= v <= high:
+        if key in {'ratio_x', 'ratio_y'} and v == RNA_RATIO_MIN:
+            v = low
+        if type(v) not in (int, float) or not low <= v <= high:
             raise ValueError('Preset values are out of range')
         if key in {'width', 'height'} and int(v) != v:
             raise ValueError('Use whole pixels for the paper dimensions')
@@ -56,43 +65,75 @@ def validate(values):
 def rebuild_items():
     global _items, _user_items
     _items = [(key, name, '', i) for i, (key, name, _) in enumerate(BUILTINS)]
-    _user_items = [(p['id'], p['name'], '', i + len(BUILTINS))
-                   for i, p in enumerate(_state['presets'])]
+    _user_items = []
+    for preset in _state['presets']:
+        # Blender keeps the numeric selection and borrows the callback's strings.
+        # Keep both valid until the operator classes have been unregistered.
+        key = _enum_strings.setdefault(preset['id'], preset['id'])
+        name = _enum_strings.setdefault(preset['name'], preset['name'])
+        if key not in _enum_numbers:
+            slots = (1 << 31) - len(BUILTINS)
+            slot = int(key[5:], 16) % slots
+            while slot + len(BUILTINS) in _enum_numbers.values():
+                slot = (slot + 1) % slots
+            _enum_numbers[key] = slot + len(BUILTINS)
+        _user_items.append((key, name, '', _enum_numbers[key]))
     _items += _user_items
 
 
-def register():
-    global _state, _error
-    _state = dict(version=1, presets=[], last=BUILTINS[0][0], values=dict(BUILTINS[0][2]))
-    _error = ''
+def default_state():
+    return dict(version=1, presets=[], last=BUILTINS[0][0], values=dict(BUILTINS[0][2]))
+
+
+def read_state(path):
     try:
-        path = location()
-        if path.exists():
-            if path.stat().st_size > 512 * 1024:
-                raise ValueError('The preset file is too large')
-            data = json.loads(path.read_text(encoding='utf-8'))
-            if (not isinstance(data, dict) or data.get('version') != 1
-                    or not isinstance(data.get('presets'), list) or len(data['presets']) > 128):
-                raise ValueError('Unsupported preset file format')
-            ids = {v[0] for v in BUILTINS}
-            names = set()
-            for p in data['presets']:
-                if (not isinstance(p, dict) or set(p) != {'id', 'name', 'values'}
-                        or not isinstance(p['id'], str) or not p['id'].startswith('USER_')
-                        or len(p['id']) != 37 or p['id'] in ids
-                        or not isinstance(p['name'], str) or not 1 <= len(p['name']) <= 64
-                        or any(ord(c) < 32 for c in p['name']) or p['name'] in names):
-                    raise ValueError('Invalid user preset')
-                uuid.UUID(p['id'][5:])
-                p['values'] = validate(p['values'])
-                ids.add(p['id']); names.add(p['name'])
-            data['values'] = validate(data.get('values'))
-            if not isinstance(data.get('last'), str) or data['last'] not in ids:
-                raise ValueError('Could not load the last-used preset')
-            _state = {key: data[key] for key in ('version', 'presets', 'last', 'values')}
-    except (OSError, ValueError, TypeError, KeyError, RecursionError):
-        _error = 'Could not load presets. The saved file has been kept unchanged'
-    rebuild_items()
+        with path.open('rb') as stream:
+            raw = stream.read(MAX_FILE_BYTES + 1)
+    except FileNotFoundError:
+        return default_state()
+    try:
+        if len(raw) > MAX_FILE_BYTES:
+            raise ValueError
+        data = json.loads(raw.decode('utf-8'))
+        if (not isinstance(data, dict) or type(data.get('version')) is not int or data['version'] != 1
+                or not isinstance(data.get('presets'), list) or len(data['presets']) > 128):
+            raise ValueError
+        ids = {item[0] for item in BUILTINS}
+        names = set()
+        for p in data['presets']:
+            if (not isinstance(p, dict) or set(p) != {'id', 'name', 'values'}
+                    or not isinstance(p['id'], str) or not p['id'].startswith('USER_')
+                    or len(p['id']) != 37 or p['id'] in ids
+                    or not isinstance(p['name'], str) or not 1 <= len(p['name']) <= 64
+                    or any(ord(c) < 32 for c in p['name']) or p['name'] in names):
+                raise ValueError
+            uuid.UUID(p['id'][5:])
+            p['name'].encode('utf-8')
+            p['values'] = validate(p['values'])
+            ids.add(p['id'])
+            names.add(p['name'])
+        data['values'] = validate(data.get('values'))
+        if not isinstance(data.get('last'), str) or data['last'] not in ids:
+            raise ValueError
+        return {key: data[key] for key in ('version', 'presets', 'last', 'values')}
+    except (ValueError, RecursionError) as error:
+        raise ValueError(LOAD_ERROR) from error
+
+
+def refresh():
+    global _state, _error
+    try:
+        state = read_state(location())
+        _error = ''
+    except (OSError, ValueError):
+        state, _error = default_state(), LOAD_ERROR
+    if state != _state:
+        _state = state
+        rebuild_items()
+
+
+def register():
+    refresh()
 
 
 def unregister():
@@ -100,6 +141,8 @@ def unregister():
     _state = None
     _error = ''
     _items.clear(); _user_items.clear()
+    _enum_numbers.clear()
+    _enum_strings.clear()
 
 
 def items(_self, _context):
@@ -114,15 +157,13 @@ def get(key):
     for identifier, _name, values in BUILTINS:
         if key == identifier:
             return dict(values)
-    return dict(next(p['values'] for p in _state['presets'] if p['id'] == key))
+    for preset in _state['presets']:
+        if preset['id'] == key:
+            return dict(preset['values'])
+    raise ValueError('The selected preset no longer exists')
 
 
-def write(state):
-    global _state
-    if _error:
-        raise ValueError(_error)
-    path = location()
-    path.parent.mkdir(parents=True, exist_ok=True)
+def write(path, state):
     temporary = None
     try:
         with tempfile.NamedTemporaryFile(mode='w', encoding='utf-8', dir=path.parent,
@@ -134,41 +175,84 @@ def write(state):
     finally:
         if temporary and temporary.exists():
             temporary.unlink()
-    _state = state
-    rebuild_items()
+
+
+@contextmanager
+def locked_store(path):
+    path.parent.mkdir(parents=True, exist_ok=True)
+    # Keep a separate lock file: replacing the JSON changes its inode.
+    # Closing the handle also releases the OS lock if Blender exits.
+    with path.with_suffix('.lock').open('a+b') as lock:
+        lock.seek(0)
+        deadline = time.monotonic() + 2
+        while True:
+            try:
+                if os.name == 'nt':
+                    import msvcrt
+                    msvcrt.locking(lock.fileno(), msvcrt.LK_NBLCK, 1)
+                else:
+                    import fcntl
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                break
+            except OSError as error:
+                if error.errno not in (errno.EACCES, errno.EAGAIN, errno.EDEADLK):
+                    raise
+                if time.monotonic() >= deadline:
+                    raise ValueError('Presets are in use by another Blender instance. Try again') from error
+                time.sleep(.025)
+        yield
+
+
+@contextmanager
+def edit_state():
+    global _state, _error
+    path = location()
+    with locked_store(path):
+        try:
+            state = read_state(path)
+        except (ValueError, OSError):
+            _error = LOAD_ERROR
+            raise
+        _error = ''
+        if _state != state:
+            _state = state
+            rebuild_items()
+        # The mutation replaces list entries or top-level fields only.
+        edited = dict(state, presets=list(state['presets']))
+        yield edited
+        if edited != state:
+            write(path, edited)
+            _state = edited
+            rebuild_items()
 
 
 def remember(key, values):
     values = validate(values)
-    if key == _state['last'] and values == _state['values']:
-        return
-    state = copy.deepcopy(_state)
-    state.update(last=key, values=values)
-    write(state)
+    with edit_state() as state:
+        get(key)
+        state.update(last=key, values=values)
 
 
 def save(name, values):
     name = name.strip()
     if not name or len(name) > 64 or any(ord(c) < 32 for c in name):
         raise ValueError('Use a name of 1 to 64 characters')
-    if any(name == p['name'] for p in _state['presets']) or any(name in (p[1], JA[p[1]]) for p in BUILTINS):
-        raise ValueError('A preset with this name already exists. Choose another name')
-    if len(_state['presets']) >= 128:
-        raise ValueError('You can save up to 128 user presets')
-    state = copy.deepcopy(_state)
     key = 'USER_' + uuid.uuid4().hex
     values = validate(values)
-    state['presets'].append(dict(id=key, name=name, values=values))
-    state.update(last=key, values=values)
-    write(state)
+    with edit_state() as state:
+        if any(name == p['name'] for p in state['presets']) or any(name in (p[1], JA[p[1]]) for p in BUILTINS):
+            raise ValueError('A preset with this name already exists. Choose another name')
+        if len(state['presets']) >= 128:
+            raise ValueError('You can save up to 128 user presets')
+        state['presets'].append(dict(id=key, name=name, values=values))
+        state.update(last=key, values=values)
     return key
 
 
 def remove(key):
-    state = copy.deepcopy(_state)
-    if not any(p['id'] == key for p in state['presets']):
-        raise ValueError('The user preset to remove does not exist')
-    state['presets'] = [p for p in state['presets'] if p['id'] != key]
-    if state['last'] == key:
-        state.update(last=BUILTINS[0][0], values=dict(BUILTINS[0][2]))
-    write(state)
+    with edit_state() as state:
+        if not any(p['id'] == key for p in state['presets']):
+            raise ValueError('The user preset to remove does not exist')
+        state['presets'] = [p for p in state['presets'] if p['id'] != key]
+        if state['last'] == key:
+            state.update(last=BUILTINS[0][0], values=dict(BUILTINS[0][2]))

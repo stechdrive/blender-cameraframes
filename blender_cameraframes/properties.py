@@ -29,7 +29,10 @@ def lens_values(self):
     obj, scene = self.id_data, bpy.context.scene
     if not scene or frames.active(self) is None or obj.type != 'CAMERA' or obj.data.type != 'PERSP' or not camera.synced(scene, obj):
         return 0.0, 0.0
-    return camera.frame_lens_values(scene, obj)
+    try:
+        return camera.frame_lens_values(scene, obj)
+    except ValueError:
+        return 0.0, 0.0
 
 
 def get_frame_focal(self):
@@ -88,6 +91,8 @@ def set_handle_mode(self, value):
         return
     if value in {2, 3}:
         frames = self.id_data.cf_camera.frames
+        if len(frames) > geometry.MAX_FRAMES:
+            return
         index = next((i for i, f in enumerate(frames) if f == self), None)
         if index is not None:
             incoming, outgoing = geometry.handles(frames, index)
